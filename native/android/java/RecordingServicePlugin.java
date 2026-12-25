@@ -2,9 +2,11 @@ package tw.eddiehsu.meetingnotes;
 
 import android.Manifest;
 import android.content.Context;
-import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.View;
 import android.webkit.WebView;
 
 import androidx.core.app.ActivityCompat;
@@ -23,6 +25,7 @@ import com.getcapacitor.annotation.PermissionCallback;
  * 網頁端以 Capacitor.Plugins.RecordingService 控制錄音。
  * start()/stop()：舊的網頁錄音模式只開關前景服務。
  * startRec()/pauseRec()/resumeRec()/stopRec()/recState()/recRepair()：原生錄音（v2.6.0 起），
+ * setWork()：網頁端回報轉錄工作，讓轉錄在背景繼續（v2.6.5 起），回到 App 時送出事件 appResume。
  * 事件 recLevel（音量）、recChunk（存好一段待轉錄）、recStopped（錄音結束或出錯）。
  */
 @CapacitorPlugin(name = "RecordingService", permissions = {
@@ -167,9 +170,7 @@ public class RecordingServicePlugin extends Plugin {
                 && ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             ActivityCompat.requestPermissions(getActivity(), new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7301);
         }
-        Intent i = new Intent(ctx, RecordingService.class);
-        i.putExtra(RecordingService.EXTRA_TEXT, text);
-        ContextCompat.startForegroundService(ctx, i);
+        RecordingService.startRecording(ctx, text);
     }
 
     @PluginMethod
@@ -181,10 +182,7 @@ public class RecordingServicePlugin extends Plugin {
             ActivityCompat.requestPermissions(getActivity(), new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7301);
         }
         try {
-            Intent i = new Intent(ctx, RecordingService.class);
-            String text = call.getString("text");
-            if (text != null) i.putExtra(RecordingService.EXTRA_TEXT, text);
-            ContextCompat.startForegroundService(ctx, i);
+            RecordingService.startRecording(ctx, call.getString("text"));
         } catch (Exception e) {
             call.reject("無法啟動背景錄音：" + e.getMessage());
             return;
@@ -204,8 +202,58 @@ public class RecordingServicePlugin extends Plugin {
 
     @PluginMethod
     public void stop(PluginCall call) {
-        Context ctx = getContext();
-        ctx.stopService(new Intent(ctx, RecordingService.class));
+        RecordingService.endRecording();
         call.resolve();
+    }
+
+    /** 網頁端回報轉錄工作：{on, text}。有工作時前景服務會留著，切到其他 App 或關螢幕也繼續。 */
+    @PluginMethod
+    public void setWork(PluginCall call) {
+        RecordingService.setWork(getContext(), Boolean.TRUE.equals(call.getBoolean("on", false)), call.getString("text"));
+        call.resolve();
+    }
+
+    // ---- 背景時讓網頁維持「看得見」的狀態 ----
+    // 視窗看不見時，WebView 會把網頁標成 hidden 並大幅放慢計時器，轉錄佇列的等待與重試就會停擺。
+    // 前景服務在跑的期間告訴 WebView 視窗仍看得見；服務結束就還原，不多耗電。
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private boolean forced;
+    private final Runnable keepPage = new Runnable() {
+        @Override
+        public void run() {
+            WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+            if (wv == null || !wv.isAttachedToWindow()) return;
+            if (RecordingService.isActive()) {
+                forced = true;
+                wv.dispatchWindowVisibilityChanged(View.VISIBLE);
+                ui.postDelayed(this, 3000);
+            } else if (forced) {
+                forced = false;
+                wv.dispatchWindowVisibilityChanged(View.GONE);
+            }
+        }
+    };
+
+    @Override
+    protected void handleOnStop() {
+        ui.removeCallbacks(keepPage);
+        ui.postDelayed(keepPage, 1000); // 等系統先通知視窗已隱藏
+    }
+
+    @Override
+    protected void handleOnStart() {
+        ui.removeCallbacks(keepPage);
+        if (!forced) return;
+        forced = false;
+        WebView wv = getBridge().getWebView();
+        if (wv != null) wv.invalidate();
+        // 網頁一直以為自己看得見，不會收到 visibilitychange，改由這個事件通知「回到 App」
+        notifyListeners("appResume", new JSObject());
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        ui.removeCallbacks(keepPage);
+        RecordingService.setWork(getContext(), false, null); // 畫面重建後網頁會重新回報
     }
 }
