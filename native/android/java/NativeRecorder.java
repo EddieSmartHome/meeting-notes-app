@@ -259,8 +259,8 @@ public class NativeRecorder implements Runnable {
         if (current == this) current = null;
         Listener l = listener;
         if (l != null) l.onStopped(mid, dur, error);
-        // 錄音結束（包括出錯）就收掉前景服務與常駐通知
-        try { app.stopService(new android.content.Intent(app, RecordingService.class)); } catch (Exception ignored) {}
+        // 錄音結束（包括出錯）就收掉錄音通知；還有片段要轉錄時服務會留著
+        RecordingService.endRecording();
     }
 
     private void writeState() {

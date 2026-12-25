@@ -46,6 +46,7 @@
 - **當機細節（v2.6.2）**：`MainActivity.installCrashHandler()` 在 `onCreate` 最前面掛上預設的未捕捉例外處理，把堆疊寫進 `files/store/java-crash.txt`（最新在上、約 36 KB 上限）後交回系統原本的處理；下次開啟失敗時併入當機紀錄。原因：2026-11-19 平板 WebView 157 閃退，系統只記下原因代碼 4（Java 當機），沒有堆疊。
 - **原生錄音（v2.6.0）**：`NativeRecorder.java` 在 `RecordingService` 前景服務裡用 AudioRecord（48k／44.1k／16k 依序試，單聲道）＋ MediaCodec AAC 錄音，邊錄邊寫 ADTS（`audio/<id>/rec.aac`，當機最多丟最後一格），結束時用 MediaMuxer 轉成 `0.m4a`（先寫 `.tmp` 再改名，最後才刪 ADTS）。同時降到 16 kHz，用與網頁版 `vadTick` 相同的規則切段，存成 WAV＋說明檔到 `chunks/`，網頁端的轉錄佇列照常處理；畫面不在時片段也照存。收音模式對應音源：meeting＝MIC、raw＝UNPROCESSED、call＝VOICE_COMMUNICATION。外掛方法 `startRec/pauseRec/resumeRec/stopRec/recState/recRepair`，事件 `recLevel/recChunk/recStopped`；外掛 `load()` 時把事件接到新的外掛實例，所以畫面重建後仍收得到。開啟 App 時 `recAttach()`：錄音仍在進行就接回畫面（計時從原生回報的長度接續），上次程式被結束時留下的 `rec.aac` 由 `recRepair` 轉成 m4a。從最近使用清單滑掉 App 或服務被結束時，錄音會收尾存檔。每 5 秒寫 `rec/state.json`
 - **接著錄音（v2.6.0）**：已結束的會議可按「● 接著錄音」：原生端把 `0.m4a` 用 MediaExtractor 轉回 ADTS，以原本的取樣率接著錄，時間軸從原本長度往下算（`startRec` 回傳 `base`）。只支援 AAC 單聲道的錄音；v2.6.0 之前 WebView 錄的 WebM 無法接續。雲端同步的錄音檔名改為 `a_<id>.v<audioAt>.<副檔名>`，`m.audioAt`（同步欄位）是錄音最後更新時間、`m.audioHave`（只存本機）是本機錄音的版本；兩者相同且雲端沒有這版才上傳（上傳後刪掉舊版），雲端有新版而本機版本不同才下載
+- **背景轉錄（v2.6.5）**：轉錄佇列仍在網頁端（`pump()`），沒有改寫成原生；原生端負責讓它在背景跑得動。(1) `RecordingService` 兼作轉錄用前景服務：錄音中為 `microphone` 類型，錄音結束後若還有工作就在同一個服務直接換成 `dataSync` 類型（Android 12 起不能從背景重新啟動前景服務，所以不能先停再開），靜態旗標 `recording`／`working` 決定去留，工作結束後多留 8 秒（`GRACE_MS`）銜接下一件工作。(2) 網頁端 `bgWork()` 依 `qWork`（佇列）、`splitBusy`（重新轉錄切段）、`genBusy`（會議記錄）呼叫 `RS.setWork({on,text})`；`qFailSince` 超過 30 分鐘（`BG_GIVEUP`）視為放棄背景執行。(3) App 停到背景後，`RecordingServicePlugin.keepPage` 在服務期間對 WebView 呼叫 `dispatchWindowVisibilityChanged(VISIBLE)`，避免網頁變成 hidden 而被放慢計時器；此時回到 App 不會有 `visibilitychange`，改由事件 `appResume` 補發。Android 15 起 `dataSync` 在背景一天上限 6 小時，`onTimeout` 時停止服務，回到 App 後重新計算。App 從最近使用清單滑掉時網頁不在了，轉錄停止，片段留在 `chunks/` 下次開啟再繼續
 - **背景錄音（v2.0.4）**：自製原生外掛 `RecordingService`（`native/android/java/`），錄音開始時啟動麥克風類型的前景服務（常駐通知＋PARTIAL_WAKE_LOCK），結束時停止；編譯時複製到 Android 專案並覆蓋 `MainActivity` 以註冊外掛，Manifest 權限與 `<service>` 由編譯流程加入。「錄音時保持螢幕開啟」為設定 `cfg.keepScreen`（預設 "1"）
 - **錄音**：MediaRecorder 同時跑兩個錄製器
   - 主錄製器：完整錄音，每 3 秒存一塊到 IndexedDB（32 kbps，一小時約 15 MB）
@@ -109,6 +110,7 @@
 
 ## 待辦
 
+- [ ] 實機驗證 v2.6.5 背景轉錄：錄音結束立刻關螢幕、重新轉錄長會議時切到其他 App，逐字稿是否持續增加、通知是否在完成後消失
 - [ ] 實機驗證 v2.1.0 本機辨識：模型下載、辨識速度與準確度（Samsung Galaxy）、錄音同時辨識是否影響錄音
 - [ ] 實機驗證 v2.0.4：螢幕關閉、切到其他 App 時是否錄得到聲音、逐字稿切段是否正常
 - [ ] 視需要：已結束的會議若沒有錄音（由舊版轉入），隱藏「開始錄音」按鈕
