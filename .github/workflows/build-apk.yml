@@ -172,6 +172,8 @@ jobs:
         with:
           name: meeting-notes-apk
           path: meeting-notes-v${{ env.APP_VERSION }}.apk
+          # 只留 7 天，避免佔用 Actions 儲存空間；正式 APK 在 Release，不受影響
+          retention-days: 7
 
       # 從 docs/CHANGELOG.md 取出本版的更新內容
       - name: Prepare release notes
